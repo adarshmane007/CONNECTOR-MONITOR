@@ -1,0 +1,195 @@
+name: Build and Deploy Debezium Connector Services
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      # ============================================
+      # BROKER SELECTION: Choose broker for manual trigger
+      # ============================================
+      broker:
+        type: choice
+        description: "Select Broker"
+        default: devclients
+        options:
+          - smc
+          - tradesmart
+          - tradebulls
+          - devclients
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Load broker config from JSON
+        id: config
+        run: |
+          # ============================================
+          # BROKER SELECTION: Get broker from input or use default
+          # ============================================
+          BROKER="${{ github.event.inputs.broker || 'devclients' }}"
+          
+          # Check if envs.json exists
+          if [ ! -f ".deploy/envs.json" ]; then
+            echo "Error: .deploy/envs.json not found!"
+            exit 1
+          fi
+          
+          # Load common values
+          AWS_REGION=$(jq -r ".common.aws_region" .deploy/envs.json)
+          
+          # ============================================
+          # BROKER CONFIG: Load broker-specific credentials from envs.json
+          # ============================================
+          # Lines 54-57: Load AWS credentials for selected broker
+          AWS_ACCOUNT_ID=$(jq -r ".${BROKER}.aws_account_id" .deploy/envs.json)
+          AWS_ACCESS_KEY_ID=$(jq -r ".${BROKER}.aws_access_key_id" .deploy/envs.json)
+          AWS_SECRET_ACCESS_KEY=$(jq -r ".${BROKER}.aws_secret_access_key" .deploy/envs.json)
+          BROKER_NAME=$(jq -r ".${BROKER}.broker" .deploy/envs.json)
+          
+          # Validate all values are present
+          if [ "$AWS_ACCOUNT_ID" = "null" ] || [ -z "$AWS_ACCOUNT_ID" ]; then
+            echo "Error: aws_account_id not found for broker ${BROKER}"
+            exit 1
+          fi
+          if [ "$AWS_ACCESS_KEY_ID" = "null" ] || [ -z "$AWS_ACCESS_KEY_ID" ]; then
+            echo "Error: aws_access_key_id not found for broker ${BROKER}"
+            exit 1
+          fi
+          if [ "$AWS_SECRET_ACCESS_KEY" = "null" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "Error: aws_secret_access_key not found for broker ${BROKER}"
+            exit 1
+          fi
+          
+          # Export as outputs
+          echo "AWS_REGION=${AWS_REGION}" >> $GITHUB_OUTPUT
+          echo "AWS_ACCOUNT_ID=${AWS_ACCOUNT_ID}" >> $GITHUB_OUTPUT
+          echo "AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}" >> $GITHUB_OUTPUT
+          echo "AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}" >> $GITHUB_OUTPUT
+          echo "BROKER_NAME=${BROKER_NAME}" >> $GITHUB_OUTPUT
+          echo "BROKER=${BROKER}" >> $GITHUB_OUTPUT
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ steps.config.outputs.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ steps.config.outputs.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ steps.config.outputs.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Create ECR repositories if they don't exist
+        run: |
+          AWS_ACCOUNT_ID="${{ steps.config.outputs.AWS_ACCOUNT_ID }}"
+          AWS_REGION="${{ steps.config.outputs.AWS_REGION }}"
+          
+          REPOS=("debezium-connector-registration" "debezium-connector-monitor")
+          
+          for REPO in "${REPOS[@]}"; do
+            if aws ecr describe-repositories \
+              --repository-names "${REPO}" \
+              --region "${AWS_REGION}" \
+              --registry-id "${AWS_ACCOUNT_ID}" \
+              >/dev/null 2>&1; then
+              echo "✅ ECR repository '${REPO}' already exists"
+            else
+              echo "📦 Creating ECR repository '${REPO}'..."
+              aws ecr create-repository \
+                --repository-name "${REPO}" \
+                --region "${AWS_REGION}" \
+                --image-scanning-configuration scanOnPush=true \
+                --image-tag-mutability MUTABLE
+              echo "✅ ECR repository '${REPO}' created successfully"
+            fi
+          done
+
+      - name: Build and push debezium-connector-registration
+        env:
+          AWS_ACCOUNT_ID: ${{ steps.config.outputs.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ steps.config.outputs.AWS_REGION }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          ECR_REPO="debezium-connector-registration"
+          ECR_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}"
+          
+          echo "🔨 Building ${ECR_REPO}..."
+          docker buildx build \
+            --platform linux/amd64 \
+            --load \
+            --provenance=false \
+            --file debezium-connector-registration/Dockerfile \
+            -t ${ECR_REPO}:${IMAGE_TAG} \
+            -t ${ECR_REPO}:latest \
+            debezium-connector-registration/
+          
+          echo "🏷️  Tagging ${ECR_REPO}..."
+          docker tag ${ECR_REPO}:${IMAGE_TAG} ${ECR_URI}:${IMAGE_TAG}
+          docker tag ${ECR_REPO}:latest ${ECR_URI}:latest
+          
+          echo "📤 Pushing ${ECR_REPO} to ECR..."
+          docker push ${ECR_URI}:${IMAGE_TAG}
+          docker push ${ECR_URI}:latest
+          
+          echo "✅ Successfully pushed ${ECR_REPO}"
+
+      - name: Build and push debezium-connector-monitor
+        env:
+          AWS_ACCOUNT_ID: ${{ steps.config.outputs.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ steps.config.outputs.AWS_REGION }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          ECR_REPO="debezium-connector-monitor"
+          ECR_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}"
+          
+          echo "🔨 Building ${ECR_REPO}..."
+          docker buildx build \
+            --platform linux/amd64 \
+            --load \
+            --provenance=false \
+            --file debezium-connector-monitor/Dockerfile \
+            -t ${ECR_REPO}:${IMAGE_TAG} \
+            -t ${ECR_REPO}:latest \
+            debezium-connector-monitor/
+          
+          echo "🏷️  Tagging ${ECR_REPO}..."
+          docker tag ${ECR_REPO}:${IMAGE_TAG} ${ECR_URI}:${IMAGE_TAG}
+          docker tag ${ECR_REPO}:latest ${ECR_URI}:latest
+          
+          echo "📤 Pushing ${ECR_REPO} to ECR..."
+          docker push ${ECR_URI}:${IMAGE_TAG}
+          docker push ${ECR_URI}:latest
+          
+          echo "✅ Successfully pushed ${ECR_REPO}"
+
+      - name: Deployment Summary
+        run: |
+          echo "## 🚀 Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Broker:** ${{ steps.config.outputs.BROKER_NAME }}" >> $GITHUB_STEP_SUMMARY
+          echo "**AWS Account ID:** ${{ steps.config.outputs.AWS_ACCOUNT_ID }}" >> $GITHUB_STEP_SUMMARY
+          echo "**AWS Region:** ${{ steps.config.outputs.AWS_REGION }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit SHA:** ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Images Pushed:" >> $GITHUB_STEP_SUMMARY
+          echo "- \`debezium-connector-registration:latest\`" >> $GITHUB_STEP_SUMMARY
+          echo "- \`debezium-connector-registration:${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- \`debezium-connector-monitor:latest\`" >> $GITHUB_STEP_SUMMARY
+          echo "- \`debezium-connector-monitor:${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**ECR Base URI:** \`${{ steps.config.outputs.AWS_ACCOUNT_ID }}.dkr.ecr.${{ steps.config.outputs.AWS_REGION }}.amazonaws.com\`" >> $GITHUB_STEP_SUMMARY

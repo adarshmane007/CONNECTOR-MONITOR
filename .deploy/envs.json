@@ -1,0 +1,29 @@
+{
+  "common": {
+    "aws_region": "ap-south-1"
+  },
+  "smc": {
+    "broker": "smc",
+    "aws_account_id": "YOUR_SMC_AWS_ACCOUNT_ID",
+    "aws_access_key_id": "YOUR_SMC_AWS_ACCESS_KEY",
+    "aws_secret_access_key": "YOUR_SMC_AWS_SECRET_KEY"
+  },
+  "tradesmart": {
+    "broker": "tradesmart",
+    "aws_account_id": "YOUR_TRADESMART_AWS_ACCOUNT_ID",
+    "aws_access_key_id": "YOUR_TRADESMART_AWS_ACCESS_KEY",
+    "aws_secret_access_key": "YOUR_TRADESMART_AWS_SECRET_KEY"
+  },
+  "tradebulls": {
+    "broker": "tradebulls",
+    "aws_account_id": "YOUR_TRADEBULLS_AWS_ACCOUNT_ID",
+    "aws_access_key_id": "YOUR_TRADEBULLS_AWS_ACCESS_KEY",
+    "aws_secret_access_key": "YOUR_TRADEBULLS_AWS_SECRET_KEY"
+  },
+  "devclients": {
+    "broker": "devclients",
+    "aws_account_id": "YOUR_DEVCLIENTS_AWS_ACCOUNT_ID",
+    "aws_access_key_id": "YOUR_DEVCLIENTS_AWS_ACCESS_KEY",
+    "aws_secret_access_key": "YOUR_DEVCLIENTS_AWS_SECRET_KEY"
+  }
+}
